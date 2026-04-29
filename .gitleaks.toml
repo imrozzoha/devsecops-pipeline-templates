@@ -1,0 +1,37 @@
+# Gitleaks configuration
+# Reduce false positives for common patterns in DevSecOps and IaC repos.
+# Reference: https://github.com/gitleaks/gitleaks
+
+title = "Gitleaks Config"
+
+[extend]
+  useDefault = true
+
+[[allowlists]]
+  description = "Allowlist for common false positives in IaC and DevSecOps repos"
+  regexes = [
+    # Terraform example / placeholder values
+    '''EXAMPLE''',
+    '''PLACEHOLDER''',
+    '''YOUR_.*_HERE''',
+    # Test/example AWS account IDs and ARNs in docs
+    '''123456789012''',
+    '''arn:aws:iam::123456789012''',
+    # GitHub Actions expression syntax that resembles secrets
+    '''\$\{\{.*\}\}''',
+  ]
+  paths = [
+    # Never flag these files
+    '''README\.md''',
+    '''.*\.example''',
+    '''.*\.sample''',
+    '''.*_test\.py''',
+    '''.*_spec\.rb''',
+    '''\.gitleaks\.toml''',
+  ]
+
+[[rules]]
+  description = "Skip generic high-entropy strings in YAML comments"
+  id = "skip-yaml-comments"
+  regex = '''^\s*#.*'''
+  allowlist.regexes = ['.*']

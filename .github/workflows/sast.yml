@@ -1,0 +1,96 @@
+name: SAST
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory to scan (relative to repo root).
+        type: string
+        default: '.'
+      python-version:
+        description: Python version for Bandit (only relevant for Python projects).
+        type: string
+        default: '3.12'
+      semgrep-rules:
+        description: Semgrep ruleset (auto, p/python, p/javascript, p/terraform, etc.).
+        type: string
+        default: 'auto'
+      upload-sarif:
+        description: Upload SARIF results to GitHub Security tab (requires write permissions).
+        type: boolean
+        default: true
+      fail-on-findings:
+        description: Fail the workflow if findings are detected.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  semgrep:
+    name: Semgrep
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Semgrep
+        run: |
+          semgrep ci \
+            --config ${{ inputs.semgrep-rules }} \
+            --sarif \
+            --output semgrep.sarif \
+            ${{ inputs.fail-on-findings && '' || '--no-error' }} \
+            ${{ inputs.working-directory }}
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+
+      - name: Upload SARIF to GitHub Security
+        if: inputs.upload-sarif && always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  bandit:
+    name: Bandit (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for Python files
+        id: check
+        run: |
+          count=$(find ${{ inputs.working-directory }} -name "*.py" | wc -l)
+          echo "has_python=$([ "$count" -gt 0 ] && echo true || echo false)" >> $GITHUB_OUTPUT
+
+      - name: Set up Python
+        if: steps.check.outputs.has_python == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Install Bandit
+        if: steps.check.outputs.has_python == 'true'
+        run: pip install bandit[sarif] --quiet
+
+      - name: Run Bandit
+        if: steps.check.outputs.has_python == 'true'
+        run: |
+          bandit \
+            -r ${{ inputs.working-directory }} \
+            -f sarif \
+            -o bandit.sarif \
+            --severity-level medium \
+            ${{ inputs.fail-on-findings && '' || '--exit-zero' }} \
+            || ${{ inputs.fail-on-findings && 'exit 1' || 'true' }}
+
+      - name: Upload SARIF to GitHub Security
+        if: inputs.upload-sarif && steps.check.outputs.has_python == 'true' && always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: bandit.sarif
+          category: bandit

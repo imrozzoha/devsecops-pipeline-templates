@@ -1,0 +1,69 @@
+name: Container Scan
+
+on:
+  workflow_call:
+    inputs:
+      image-ref:
+        description: Container image to scan (e.g. myapp:latest, ghcr.io/org/app:sha).
+        type: string
+        required: true
+      severity:
+        description: Comma-separated severity levels to report (CRITICAL,HIGH,MEDIUM,LOW).
+        type: string
+        default: 'CRITICAL,HIGH'
+      scan-type:
+        description: Trivy scan type — image, fs, or repo.
+        type: string
+        default: 'image'
+      upload-sarif:
+        description: Upload SARIF results to GitHub Security tab.
+        type: boolean
+        default: true
+      fail-on-findings:
+        description: Fail the workflow if vulnerabilities are detected at the specified severity.
+        type: boolean
+        default: false
+      ignore-unfixed:
+        description: Ignore vulnerabilities without available fixes.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  trivy:
+    name: Trivy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: ${{ inputs.scan-type }}
+          image-ref: ${{ inputs.image-ref }}
+          severity: ${{ inputs.severity }}
+          ignore-unfixed: ${{ inputs.ignore-unfixed }}
+          format: sarif
+          output: trivy.sarif
+          exit-code: ${{ inputs.fail-on-findings && '1' || '0' }}
+
+      - name: Upload SARIF to GitHub Security
+        if: inputs.upload-sarif && always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy.sarif
+          category: trivy
+
+      - name: Summary table
+        if: always()
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: ${{ inputs.scan-type }}
+          image-ref: ${{ inputs.image-ref }}
+          severity: ${{ inputs.severity }}
+          ignore-unfixed: ${{ inputs.ignore-unfixed }}
+          format: table
+          exit-code: '0'

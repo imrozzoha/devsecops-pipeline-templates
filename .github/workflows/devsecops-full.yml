@@ -1,0 +1,178 @@
+name: DevSecOps Full Pipeline
+
+on:
+  workflow_call:
+    inputs:
+      # --- SAST ---
+      working-directory:
+        description: Directory to scan for SAST and IaC.
+        type: string
+        default: '.'
+      python-version:
+        description: Python version for Bandit.
+        type: string
+        default: '3.12'
+      semgrep-rules:
+        description: Semgrep ruleset.
+        type: string
+        default: 'auto'
+
+      # --- Container ---
+      image-ref:
+        description: Container image to scan. Leave empty to skip container scanning.
+        type: string
+        default: ''
+      container-severity:
+        description: Trivy severity levels.
+        type: string
+        default: 'CRITICAL,HIGH'
+
+      # --- IaC ---
+      iac-framework:
+        description: Checkov framework (terraform, cloudformation, kubernetes, all).
+        type: string
+        default: 'all'
+
+      # --- Secrets ---
+      secret-scan-log-opts:
+        description: Git log options to scope secret scan.
+        type: string
+        default: ''
+
+      # --- Shared ---
+      upload-sarif:
+        description: Upload all SARIF results to GitHub Security tab.
+        type: boolean
+        default: true
+      fail-on-findings:
+        description: Fail the pipeline if any scanner reports findings.
+        type: boolean
+        default: false
+
+    secrets:
+      SEMGREP_APP_TOKEN:
+        required: false
+      GITLEAKS_LICENSE:
+        required: false
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  # ── SAST ───────────────────────────────────────────────────────────────────
+
+  semgrep:
+    name: Semgrep
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Semgrep
+        run: |
+          semgrep ci \
+            --config ${{ inputs.semgrep-rules }} \
+            --sarif \
+            --output semgrep.sarif \
+            ${{ inputs.fail-on-findings && '' || '--no-error' }} \
+            ${{ inputs.working-directory }}
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+      - name: Upload SARIF
+        if: inputs.upload-sarif && always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  bandit:
+    name: Bandit (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for Python files
+        id: check
+        run: |
+          count=$(find ${{ inputs.working-directory }} -name "*.py" | wc -l)
+          echo "has_python=$([ "$count" -gt 0 ] && echo true || echo false)" >> $GITHUB_OUTPUT
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.has_python == 'true'
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Run Bandit
+        if: steps.check.outputs.has_python == 'true'
+        run: |
+          pip install bandit[sarif] --quiet
+          bandit -r ${{ inputs.working-directory }} -f sarif -o bandit.sarif \
+            --severity-level medium ${{ inputs.fail-on-findings && '' || '--exit-zero' }}
+      - name: Upload SARIF
+        if: inputs.upload-sarif && steps.check.outputs.has_python == 'true' && always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: bandit.sarif
+          category: bandit
+
+  # ── Container scan ────────────────────────────────────────────────────────
+
+  trivy:
+    name: Trivy
+    runs-on: ubuntu-latest
+    if: inputs.image-ref != ''
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: image
+          image-ref: ${{ inputs.image-ref }}
+          severity: ${{ inputs.container-severity }}
+          ignore-unfixed: true
+          format: sarif
+          output: trivy.sarif
+          exit-code: ${{ inputs.fail-on-findings && '1' || '0' }}
+      - name: Upload SARIF
+        if: inputs.upload-sarif && always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy.sarif
+          category: trivy
+
+  # ── IaC scan ──────────────────────────────────────────────────────────────
+
+  checkov:
+    name: Checkov
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: ${{ inputs.working-directory }}
+          framework: ${{ inputs.iac-framework }}
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+          soft_fail: ${{ !inputs.fail-on-findings }}
+          download_external_modules: false
+      - name: Upload SARIF
+        if: inputs.upload-sarif && always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: checkov.sarif
+          category: checkov
+
+  # ── Secret scan ───────────────────────────────────────────────────────────
+
+  gitleaks:
+    name: Gitleaks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_ENABLE_COMMENTS: 'false'

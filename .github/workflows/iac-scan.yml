@@ -1,0 +1,55 @@
+name: IaC Scan
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        description: Directory containing IaC files to scan.
+        type: string
+        default: '.'
+      framework:
+        description: IaC framework to scan (terraform, cloudformation, kubernetes, helm, all).
+        type: string
+        default: 'all'
+      upload-sarif:
+        description: Upload SARIF results to GitHub Security tab.
+        type: boolean
+        default: true
+      fail-on-findings:
+        description: Fail the workflow if policy violations are detected.
+        type: boolean
+        default: false
+      soft-fail-severity:
+        description: Treat findings at or below this level as warnings (INFO, LOW, MEDIUM, HIGH, CRITICAL).
+        type: string
+        default: 'LOW'
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  checkov:
+    name: Checkov
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: ${{ inputs.directory }}
+          framework: ${{ inputs.framework }}
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+          soft_fail: ${{ !inputs.fail-on-findings }}
+          soft_fail_on: ${{ inputs.soft-fail-severity }}
+          download_external_modules: false
+          quiet: false
+
+      - name: Upload SARIF to GitHub Security
+        if: inputs.upload-sarif && always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: checkov.sarif
+          category: checkov
